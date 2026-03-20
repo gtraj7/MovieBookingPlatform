@@ -9,10 +9,13 @@ import com.moviebooking.movie_booking_system.dto.BookingRequest;
 import com.moviebooking.movie_booking_system.entity.Booking;
 import com.moviebooking.movie_booking_system.entity.BookingSeat;
 import com.moviebooking.movie_booking_system.entity.Show;
+import com.moviebooking.movie_booking_system.exception.ResourceNotFoundException;
+import com.moviebooking.movie_booking_system.exception.SeatAlreadyBookedException;
 import com.moviebooking.movie_booking_system.repository.BookingRepository;
 import com.moviebooking.movie_booking_system.repository.BookingSeatRepository;
 import com.moviebooking.movie_booking_system.repository.ShowRepository;
 import com.moviebooking.movie_booking_system.service.BookingService;
+import com.moviebooking.movie_booking_system.service.discount.DiscountService;
 
 import jakarta.transaction.Transactional;
 
@@ -21,16 +24,19 @@ public class BookingServiceImpl implements BookingService {
 
     private final ShowRepository showRepository;
     private final BookingRepository bookingRepository;
+    private final DiscountService discountService;
     private final BookingSeatRepository bookingSeatRepository;
 
     private final Set<String> lockedSeats = new HashSet<>();
 
     public BookingServiceImpl(ShowRepository showRepository,
                               BookingRepository bookingRepository,
-                              BookingSeatRepository bookingSeatRepository) {
+                              BookingSeatRepository bookingSeatRepository,
+                              DiscountService discountService) {
         this.showRepository = showRepository;
         this.bookingRepository = bookingRepository;
         this.bookingSeatRepository = bookingSeatRepository;
+        this.discountService = discountService;
     }
 
     @Override
@@ -38,22 +44,35 @@ public class BookingServiceImpl implements BookingService {
     public Booking bookTickets(BookingRequest request) {
 
         Show show = showRepository.findById(request.getShowId())
-                .orElseThrow(() -> new RuntimeException("Show not found"));
+        		.orElseThrow(() -> new ResourceNotFoundException("Show not found"));
 
         //  Seat locking
         for (String seat : request.getSeats()) {
             String key = show.getId() + "_" + seat;
+            
+            boolean alreadyBooked = bookingSeatRepository
+                    .existsBySeatNumberAndBooking_Show_Id(seat, show.getId());
 
-            if (lockedSeats.contains(key)) {
-                throw new RuntimeException("Seat already booked: " + seat);
+            if (alreadyBooked) {
+                throw new SeatAlreadyBookedException("Seat already booked: " + seat);
             }
+
+            // in-memory lock (for same request concurrency)
+            if (lockedSeats.contains(key)) {
+                throw new SeatAlreadyBookedException("Seat already locked: " + seat);
+            }
+
             lockedSeats.add(key);
         }
 
         // Price calculation
         double total = show.getPrice() * request.getSeats().size();
 
-        total = applyDiscount(total, request.getSeats().size(), show);
+        total = discountService.applyDiscounts(
+                total,
+                request.getSeats().size(),
+                show
+        );
 
         // Save booking
         Booking booking = new Booking();
